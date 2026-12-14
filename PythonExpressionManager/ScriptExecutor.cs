@@ -3,6 +3,7 @@ using IronPython.Runtime;
 using IronPython.Runtime.Operations;
 using Microsoft.Scripting.Hosting;
 using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
 
 namespace PythonExpressionManager
 {
@@ -32,13 +33,20 @@ namespace PythonExpressionManager
                 ArgumentNullException.ThrowIfNull(varArgsBoxed, nameof(varArgsBoxed));
                 ArgumentNullException.ThrowIfNull(varKwargsBoxed, nameof(varKwargsBoxed));
 
-                var tagDict = tagDictBoxed.ToDictionary(x => (string)x.Key, x => (dynamic)x.Value);
+                var tagDict = _tagDictCopies.GetValue(tagDictBoxed, static boxed => boxed.ToDictionary(x => (string)x.Key, x => (dynamic)x.Value));
                 var varArgs = varArgsBoxed!.ToArray<dynamic>();
                 var varKwargs = varKwargsBoxed.ToDictionary(x => (string)x.Key, x => (dynamic)x.Value);
                 return del(input, tagDict, varArgs, varKwargs);
             }
             return F;
         }
+        // Every compiled script shares one tag dictionary, so the managed copy only has to be made once per script.
+        private static readonly ConditionalWeakTable<PythonDictionary, Dictionary<string, dynamic>> _tagDictCopies = new();
+
+        // lets CompiledScript find the registered tags from nothing but the engine (for "did you mean" hints)
+        private static readonly ConditionalWeakTable<ScriptEngine, ScriptExecutor> _executors = new();
+        internal static bool TryGetExecutor(ScriptEngine engine, out ScriptExecutor? executor) => _executors.TryGetValue(engine, out executor);
+
         public string ArgumentName { get; private set; }
         public string BaseDictName { get; private set; }
 
@@ -49,6 +57,7 @@ namespace PythonExpressionManager
         public ScriptExecutor(ILogger? logger = null, string argumentName = "arg", string baseDictName = "tags")
         {
             Engine = Python.CreateEngine(_options);
+            _executors.Add(Engine, this);
 
             var scope = Engine.CreateScope();
 
@@ -110,9 +119,13 @@ namespace PythonExpressionManager
             return new CompiledScript(input, this);
         }
 
+        // Everything below mutates or reads the registry. The user script watcher runs on its own thread,
+        // so all access goes through this lock, and RefreshScripts publishes a fresh dictionary
+        // instead of editing the one that searches are reading.
+        private readonly object _gate = new();
+
         private bool TryRegisterScriptInternal(string key, Script script, bool refresh = true)
         {
-
             ArgumentNullException.ThrowIfNull(key, nameof(key));
             ArgumentNullException.ThrowIfNull(script, nameof(script));
 
@@ -120,14 +133,17 @@ namespace PythonExpressionManager
             {
                 return false;
             }
-            if (!Scripts.TryGetValue(key, out var l))
+            lock (_gate)
             {
-                Scripts[key] = l = new();
-            }
-            l.Add(script);
-            if (refresh)
-            {
-                RefreshScripts();
+                if (!Scripts.TryGetValue(key, out var l))
+                {
+                    Scripts[key] = l = new();
+                }
+                l.Add(script);
+                if (refresh)
+                {
+                    RefreshScripts();
+                }
             }
             return true;
         }
@@ -144,11 +160,14 @@ namespace PythonExpressionManager
 
         private bool RemoveScriptWithKeyInternal(string key, Script script, bool refresh = true)
         {
-
             ArgumentNullException.ThrowIfNull(key, nameof(key));
             ArgumentNullException.ThrowIfNull(script, nameof(script));
-            if (Scripts.TryGetValue(key, out var scripts))
+            lock (_gate)
             {
+                if (!Scripts.TryGetValue(key, out var scripts))
+                {
+                    return false;
+                }
                 if (!scripts.Remove(script))
                 {
                     return false;
@@ -163,81 +182,90 @@ namespace PythonExpressionManager
                 }
                 return true;
             }
-            return false;
         }
         public bool RemoveScriptWithKey(string key, Script script) => RemoveScriptWithKeyInternal(key, script);
 
         public bool RemoveScriptInternal(Script script, bool refresh = true)
         {
             ArgumentNullException.ThrowIfNull(script, nameof(script));
-            bool result = false;
-            var removeKeys = new List<string>();
-            foreach (var item in Scripts)
+            lock (_gate)
             {
-                while (item.Value.Remove(script))
+                bool result = false;
+                var removeKeys = new List<string>();
+                foreach (var item in Scripts)
                 {
-                    result = true;
+                    while (item.Value.Remove(script))
+                    {
+                        result = true;
+                    }
+                    if (item.Value.Count == 0)
+                    {
+                        removeKeys.Add(item.Key);
+                    }
                 }
-                if (item.Value.Count == 0)
+                foreach (var key in removeKeys)
                 {
-                    removeKeys.Add(item.Key);
+                    Scripts.Remove(key);
                 }
+                if (result && refresh)
+                {
+                    RefreshScripts();
+                }
+                return result;
             }
-            foreach (var key in removeKeys)
-            {
-                Scripts.Remove(key);
-            }
-            if (result && refresh)
-            {
-                RefreshScripts();
-            }
-            return result;
         }
         public bool RemoveScript(Script script) => RemoveScriptInternal(script);
 
         public bool RemoveKeyInternal(string key, bool refresh = true)
         {
             ArgumentNullException.ThrowIfNull(key, nameof(key));
-            var result = Scripts.Remove(key);
-            if (refresh)
+            lock (_gate)
             {
-                RefreshScripts();
+                var result = Scripts.Remove(key);
+                if (refresh)
+                {
+                    RefreshScripts();
+                }
+                return result;
             }
-            return result;
         }
         public bool RemoveKey(string key) => RemoveKeyInternal(key);
 
         public bool IsKeyRegistered(string key)
         {
             ArgumentNullException.ThrowIfNull(key, nameof(key));
-            return Scripts.ContainsKey(key);
+            lock (_gate)
+            {
+                return Scripts.ContainsKey(key);
+            }
         }
         public bool IsScriptRegistered(Script script)
         {
-            foreach (var item in Scripts)
+            lock (_gate)
             {
-                if (item.Value.Contains(script))
+                foreach (var item in Scripts)
                 {
-                    return true;
+                    if (item.Value.Contains(script))
+                    {
+                        return true;
+                    }
                 }
+                return false;
             }
-            return false;
         }
         public bool IsScriptRegisteredWithKey(string key, Script script)
         {
-            if (Scripts.TryGetValue(key, out var scripts))
+            lock (_gate)
             {
-                return scripts.Contains(script);
+                return Scripts.TryGetValue(key, out var scripts) && scripts.Contains(script);
             }
-            return false;
         }
         public bool IsScriptAvailableWithKey(string key, Script script)
         {
-            if (Scripts.TryGetValue(key, out var scripts))
+            lock (_gate)
             {
-                return scripts.Min() == script;
+                return Scripts.TryGetValue(key, out var scripts) && scripts.Min() == script;
             }
-            return false;
         }
 
         public Dictionary<string, bool> TryRegisterMultipleScriptsInternal(IDictionary<string, Script> scripts, bool refresh = true)
@@ -247,20 +275,23 @@ namespace PythonExpressionManager
             {
                 throw new ArgumentException($"encountered null in '{nameof(scripts)}.{nameof(scripts.Values)}'", nameof(scripts));
             }
-            try
+            lock (_gate)
             {
-                var result = new Dictionary<string, bool>();
-                foreach (var item in scripts)
+                try
                 {
-                    result.Add(item.Key, TryRegisterScriptInternal(item.Key, item.Value, false));
+                    var result = new Dictionary<string, bool>();
+                    foreach (var item in scripts)
+                    {
+                        result.Add(item.Key, TryRegisterScriptInternal(item.Key, item.Value, false));
+                    }
+                    return result;
                 }
-                return result;
-            }
-            finally
-            {
-                if (refresh)
+                finally
                 {
-                    RefreshScripts();
+                    if (refresh)
+                    {
+                        RefreshScripts();
+                    }
                 }
             }
         }
@@ -278,48 +309,61 @@ namespace PythonExpressionManager
             {
                 throw new ArgumentException("illegal variable name", nameof(otherKey));
             }
-            KeyAliases.Add(key, otherKey);
+            lock (_gate)
+            {
+                KeyAliases.Add(key, otherKey);
+                // the refresh flag used to be ignored here, which left new aliases unusable until some script changed
+                if (refresh)
+                {
+                    RefreshScripts();
+                }
+            }
         }
         public void RegisterAlias(string key, string otherKey) => RegisterAliasInternal(key, otherKey);
 
         private Dictionary<string, List<Script>> Scripts { get; set; }
         private Dictionary<string, string> KeyAliases;
 
-        private Dictionary<string, Script> _registeredKeys;
+        private volatile Dictionary<string, Script> _registeredKeys;
         public ReadOnlyDictionary<string, Script> RegisteredKeys => new(_registeredKeys);
         public void RefreshScripts()
         {
-            Logger.LogDebug("Refreshing registered scripts...");
-            _registeredKeys.Clear();
-
-            foreach (var item in Scripts)
+            lock (_gate)
             {
-                if (item.Value.Count == 0)
-                {
-                    Logger.LogError($"Attempted to refresh scripts in an invalid state (a key registry was empty), aborting.");
-                    _registeredKeys.Clear();
-                    return;
-                }
-                if (item.Value.Count != 1)
-                {
-                    Logger.LogWarning($"There is more than script with the name '{item.Key}', only the one with the highest priority will be available.");
-                }
-                item.Value.Sort();
-                _registeredKeys[item.Key] = item.Value[0];
-            }
+                Logger.LogDebug("Refreshing registered scripts...");
+                var next = new Dictionary<string, Script>();
 
-            foreach (var item in KeyAliases)
-            {
-                if (_registeredKeys.ContainsKey(item.Key))
+                foreach (var item in Scripts)
                 {
-                    Logger.LogWarning($"The key alias '{item.Key}' was overriden and will not be available.");
+                    if (item.Value.Count == 0)
+                    {
+                        Logger.LogError($"Attempted to refresh scripts in an invalid state (a key registry was empty), aborting.");
+                        _registeredKeys = new();
+                        return;
+                    }
+                    if (item.Value.Count != 1)
+                    {
+                        Logger.LogWarning($"There is more than script with the name '{item.Key}', only the one with the highest priority will be available.");
+                    }
+                    item.Value.Sort();
+                    next[item.Key] = item.Value[0];
                 }
-                if (!_registeredKeys.TryGetValue(item.Value, out var script))
+
+                foreach (var item in KeyAliases)
                 {
-                    Logger.LogError($"Failed to register key alias '{item.Key}' because the target '{item.Value}' does not exist.");
-                    continue;
+                    if (next.ContainsKey(item.Key))
+                    {
+                        Logger.LogWarning($"The key alias '{item.Key}' was overriden and will not be available.");
+                    }
+                    if (!next.TryGetValue(item.Value, out var script))
+                    {
+                        Logger.LogError($"Failed to register key alias '{item.Key}' because the target '{item.Value}' does not exist.");
+                        continue;
+                    }
+                    next[item.Key] = script;
                 }
-                _registeredKeys[item.Key] = script;
+
+                _registeredKeys = next;
             }
         }
     }

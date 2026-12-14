@@ -81,12 +81,7 @@ namespace IronSearch.Tags
 
                 return baseDel(SA, varArgs, varKwargs);
             };
-            WrappedCLRDelegate wrappedDel = scriptManager.ScriptExecutor.FromUnwrapped(castingDel);
-            WrappedCLRDelegate del2 = (input, tagDict, args, kwargs) =>
-            {
-                return wrappedDel(input, tagDict, args, kwargs);
-            };
-            return del2;
+            return scriptManager.ScriptExecutor.FromUnwrapped(castingDel);
         }
         internal static WrappedCLRDelegate WrapCommonChecks(ExpressionDelegate baseDel)
         {
@@ -118,12 +113,7 @@ namespace IronSearch.Tags
                 SearchArgument SA = GetSearchArgument(input);
                 return baseDel(SA, varArgs, varKwargs);
             };
-            WrappedCLRDelegate wrappedDel = scriptManager.ScriptExecutor.FromUnwrapped(castingDel);
-            WrappedCLRDelegate del2 = (input, tagDict, args, kwargs) =>
-            {
-                return wrappedDel(input, tagDict, args, kwargs);
-            };
-            return del2;
+            return scriptManager.ScriptExecutor.FromUnwrapped(castingDel);
         }
     }
 }

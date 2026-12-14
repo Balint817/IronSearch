@@ -5,6 +5,7 @@ using Microsoft.Scripting.Hosting;
 using System.Collections.ObjectModel;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace PythonExpressionManager
 {
@@ -17,48 +18,65 @@ namespace PythonExpressionManager
             baseExceptionGetterMethod = pythonAwareExceptionType.GetMethod("get_PythonException", BindingFlags.Public | BindingFlags.Instance)!;
             extractMethod = typeof(TraceBack).GetMethod("Extract", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new NullReferenceException();
         }
-        private const string tagDict = "___";
         private const string args = "____";
         private const string kwargs = "_____";
         private const string f1 = "______";
         private const string f2 = "_______";
         private const string searchExpressionName = "<expression>";
+        private static readonly Regex identifierRegex = new(@"[A-Za-z_][A-Za-z0-9_]*", RegexOptions.Compiled);
         internal dynamic Function;
         private static readonly Type pythonAwareExceptionType;
         private static readonly MethodInfo baseExceptionGetterMethod;
         private static readonly MethodInfo extractMethod;
         internal CompiledScript(string body, ScriptExecutor instance)
         {
-            var Scripts = new ReadOnlyDictionary<string, dynamic>(instance.RegisteredKeys.ToDictionary(x => x.Key, x => x.Value.Function));
+            // a search box is a single line, and newlines are legal inside the parentheses below anyway
+            body = body.Replace('\r', ' ').Replace('\n', ' ');
 
-
-            var scriptBuilder = new StringBuilder(
-                $"def {f1}({instance.ArgumentName}, **{instance.BaseDictName}):\n"
-                );
-
-            scriptBuilder.AppendLine($"\t{tagDict} = {{}}");
-            scriptBuilder.AppendLine($"\ttrue = True");
-            scriptBuilder.AppendLine($"\tfalse = False");
-            scriptBuilder.AppendLine($"\tnone = None");
-
-            foreach (var item in Scripts)
+            // Check the user's text on its own first, so that syntax errors point into what they typed
+            // and so that something like "1) or (2" cannot break out of the generated wrapper.
+            if (!string.IsNullOrWhiteSpace(body))
             {
-                scriptBuilder.AppendLine($"\t{tagDict}['{item.Key}'] = {item.Key} = lambda *{args}, **{kwargs}: {instance.BaseDictName}['{item.Key}']({instance.ArgumentName}, {instance.BaseDictName}, *{args}, **{kwargs})");
+                instance.Engine.CreateScriptSourceFromString(body, searchExpressionName, SourceCodeKind.Expression).Compile();
             }
 
-            scriptBuilder.AppendLine($"\treturn ({body.Replace("\n", "\\n")})");
+            var registered = instance.RegisteredKeys;
 
-            scriptBuilder.AppendLine($"\treturn");
+            // The whole tag table is shared by every evaluation, but a tag helper bound to the current song is
+            // only generated for the names the expression actually mentions.
+            var tags = new PythonDictionary();
+            foreach (var item in registered)
+            {
+                tags[item.Key] = item.Value.Function;
+            }
 
-            scriptBuilder.AppendLine($"{f2} = lambda {instance.BaseDictName}: (lambda {instance.ArgumentName}: {f1}({instance.ArgumentName}, **{instance.BaseDictName}))");
+            var used = new HashSet<string>();
+            foreach (Match m in identifierRegex.Matches(body))
+            {
+                if (registered.ContainsKey(m.Value))
+                {
+                    used.Add(m.Value);
+                }
+            }
 
-            var script = scriptBuilder.ToString();
-            var source = instance.Engine.CreateScriptSourceFromString(script, searchExpressionName, Microsoft.Scripting.SourceCodeKind.File);
+            var scriptBuilder = new StringBuilder();
+            scriptBuilder.AppendLine($"def {f2}({instance.BaseDictName}):");
+            scriptBuilder.AppendLine("\ttrue = True");
+            scriptBuilder.AppendLine("\tfalse = False");
+            scriptBuilder.AppendLine("\tnone = None");
+            scriptBuilder.AppendLine($"\tdef {f1}({instance.ArgumentName}):");
+            foreach (var key in used)
+            {
+                scriptBuilder.AppendLine($"\t\t{key} = lambda *{args}, **{kwargs}: {instance.BaseDictName}['{key}']({instance.ArgumentName}, {instance.BaseDictName}, *{args}, **{kwargs})");
+            }
+            scriptBuilder.AppendLine($"\t\treturn ({body})");
+            scriptBuilder.AppendLine($"\treturn {f1}");
+
+            var source = instance.Engine.CreateScriptSourceFromString(scriptBuilder.ToString(), searchExpressionName, SourceCodeKind.File);
             var scope = instance.Engine.CreateScope();
 
             source.Execute(scope);
-            var functionWrapper = scope.GetVariable(f2);
-            Function = functionWrapper(Scripts);
+            Function = scope.GetVariable(f2)(tags);
         }
 
         public static bool TryConvertException(Exception wrappedEx, ScriptEngine? engine)
@@ -69,7 +87,7 @@ namespace PythonExpressionManager
                     return HandleSyntaxError(syntaxEx);
 
                 case UnboundNameException nameEx:
-                    throw new PythonException($"NameError: {nameEx.Message}");
+                    throw new PythonException($"NameError: {nameEx.Message}{SuggestName(nameEx.Message, engine)}");
 
                 //case MissingMemberException memberEx:
                 //    throw new PythonException($"AttributeError: {memberEx.Message}", memberEx);
@@ -138,23 +156,43 @@ namespace PythonExpressionManager
             }
         }
 
+        private static string SuggestName(string message, ScriptEngine? engine)
+        {
+            var match = Regex.Match(message, "'([^']+)'");
+            if (!match.Success || engine is null || !ScriptExecutor.TryGetExecutor(engine, out var executor))
+            {
+                return string.Empty;
+            }
+            var best = executor!.RegisteredKeys.Keys.ClosestMatch(match.Groups[1].Value);
+            return best is null ? string.Empty : $". Did you mean '{best}'?";
+        }
+
         private static bool HandleSyntaxError(SyntaxErrorException ex)
         {
             var message = new StringBuilder();
             message.AppendLine($"SyntaxError: {ex.Message}");
 
-            var originalCodeLine = ex.GetCodeLine();
+            var codeLine = ex.GetCodeLine();
 
-
-            if (!string.IsNullOrEmpty(originalCodeLine) && originalCodeLine.TrimStart(' ').Length > 10)
+            if (!string.IsNullOrEmpty(codeLine) && ex.Column >= 1 && ex.Column <= codeLine.Length + 1)
             {
-                var trimmedCodeLine = originalCodeLine.TrimStart(' ')[9..^1];
-                var trimmedColumn = Math.Max(ex.Column - (originalCodeLine.Length - trimmedCodeLine.Length + 1), 1);
+                message.AppendLine($"in {searchExpressionName}, Column: {ex.Column}");
+                message.AppendLine("\t" + codeLine);
+                message.AppendLine("\t" + new string(' ', ex.Column - 1) + "^ here");
 
-                message.AppendLine($"in {searchExpressionName}, Column: {trimmedColumn}");
-                message.AppendLine("\t" + trimmedCodeLine);
-                message.AppendLine("\t" + new string(' ', Math.Max(trimmedColumn - 1, 0)) + "^^");
-                message.AppendLine("\t" + new string(' ', Math.Max(trimmedColumn - 2, 0)) + "Here");
+                // The expression is Python, so people used to other languages trip over the same few things.
+                if (codeLine.Contains("&&"))
+                {
+                    message.AppendLine("Hint: use 'and' instead of '&&'.");
+                }
+                if (codeLine.Contains("||"))
+                {
+                    message.AppendLine("Hint: use 'or' instead of '||'.");
+                }
+                if (Regex.IsMatch(codeLine, @"!(?!=)"))
+                {
+                    message.AppendLine("Hint: use 'not' instead of '!'.");
+                }
             }
             else
             {
@@ -164,9 +202,5 @@ namespace PythonExpressionManager
 
             throw new PythonException(message.ToString(), ex);
         }
-
-
-
-
     }
 }

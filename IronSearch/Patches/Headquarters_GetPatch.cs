@@ -9,7 +9,7 @@ namespace IronSearch.Patches
     internal class Headquarters_GetPatch
     {
         private static readonly Regex targetURLRegex = new('^' + Regex.Escape(Headquarters.Main.ApiPrefix + "/sheets/") + "[a-fA-F0-9]+$", RegexOptions.Compiled);
-        private static void Prefix(string url, Action<JsonDocument, bool> callback)
+        private static void Prefix(string url, ref Action<JsonDocument, bool> callback)
         {
             if (targetURLRegex.IsMatch(url))
             {
@@ -18,10 +18,13 @@ namespace IronSearch.Patches
                 {
                     try
                     {
-                        var response = a.Deserialize<MD5Response>()!;
-                        if (response.chart.ranked is { } isRanked)
+                        if (b && a is not null)
                         {
-                            ModMain._hqChartDict[response.hash] = isRanked;
+                            var response = a.Deserialize<MD5Response>()!;
+                            if (response.chart.ranked is { } isRanked)
+                            {
+                                ModMain._hqChartDict[response.hash] = isRanked;
+                            }
                         }
                     }
                     catch (Exception)

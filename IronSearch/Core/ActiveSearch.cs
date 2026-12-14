@@ -53,6 +53,16 @@ namespace IronSearch.Core
         private static Stopwatch _sw = new();
 
         private static object _lock = new object();
+        /// <summary>
+        /// Drops every cached result. Safe to call from any thread; waits for a running search to finish.
+        /// </summary>
+        internal static void ClearCache()
+        {
+            lock (_lock)
+            {
+                searchCache.Clear();
+            }
+        }
         public static SearchResult Run(string keyword, out List<MusicInfo> finalResult)
         {
             SearchResult result;
@@ -333,22 +343,37 @@ namespace IronSearch.Core
             {
                 return;
             }
+            // The save file stores album names; the game-side lists use uids.
+            // CustomAlbums may already have injected them when saving is enabled, so skip what is present.
+            var albums = AlbumManager.LoadedAlbums;
             if (save.History is not null)
             {
-                history.AddRange(save.History);
+                foreach (var name in save.History)
+                {
+                    if (albums.TryGetValue(name, out var album) && !history.Contains(album.Uid))
+                    {
+                        history.Add(album.Uid);
+                    }
+                }
             }
             if (save.Collections is not null)
             {
-                foreach (var item in save.Collections)
+                foreach (var name in save.Collections)
                 {
-                    favorites.Add(item);
+                    if (albums.TryGetValue(name, out var album))
+                    {
+                        favorites.Add(album.Uid);
+                    }
                 }
             }
             if (save.Hides is not null)
             {
-                foreach (var item in save.Hides)
+                foreach (var name in save.Hides)
                 {
-                    hides.Add(item);
+                    if (albums.TryGetValue(name, out var album))
+                    {
+                        hides.Add(album.Uid);
+                    }
                 }
             }
 
@@ -357,8 +382,7 @@ namespace IronSearch.Core
                 foreach (var kv in save.FullCombo)
                 {
                     var albumName = kv.Key;
-                    var album = AlbumManager.LoadedAlbums.Values.FirstOrDefault(a => a.AlbumName == albumName);
-                    if (album is null)
+                    if (!albums.TryGetValue(albumName, out var album))
                     {
                         continue;
                     }
@@ -375,8 +399,7 @@ namespace IronSearch.Core
                 foreach (var nameToScoreDict in save.Highest)
                 {
                     var albumName = nameToScoreDict.Key;
-                    var album = AlbumManager.LoadedAlbums.Values.FirstOrDefault(a => a.AlbumName == albumName);
-                    if (album is null)
+                    if (!albums.TryGetValue(albumName, out var album))
                     {
                         continue;
                     }
@@ -396,7 +419,7 @@ namespace IronSearch.Core
                             Uid = uidBase + indexToScore.Key,
                         };
 
-                        highScores.Add(newScore.Uid, newScore);
+                        highScores[newScore.Uid] = newScore;
                     }
                 }
             }

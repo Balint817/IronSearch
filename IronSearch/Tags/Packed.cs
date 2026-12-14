@@ -1,3 +1,4 @@
+using CustomAlbums.Albums;
 using CustomAlbums.Data;
 using Il2CppAssets.Scripts.Database;
 
@@ -17,7 +18,7 @@ namespace IronSearch.Tags
 
         private static bool EvalPackedInternal(MusicInfo musicInfo)
         {
-            return ((Album)ModMain.uidToCustom[musicInfo.uid]).IsPackaged;
+            return ModMain.uidToCustom[musicInfo.uid] is not FolderAlbum;
         }
 
         internal static bool EvalPacked(SearchArgument M, dynamic[] varArgs, Dictionary<string, dynamic> varKwargs)

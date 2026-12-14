@@ -326,36 +326,21 @@ namespace IronSearch.Loaders
 
         private static readonly Dictionary<int, object> EmptyBmsMaps = new();
 
-        private static Dictionary<int, object> LoadBmsMaps(string path, bool isPackaged)
+        private static Dictionary<int, object> LoadBmsMaps(Album album)
         {
             if (!BmsLoader_MathPatch.IsPatched)
             {
                 return EmptyBmsMaps;
             }
 
-            return isPackaged
-                ? LoadBmsMapsFromZip(path)
-                : LoadBmsMapsFromDirectory(path);
-        }
-
-        private static Dictionary<int, object> LoadBmsMapsFromZip(string zipPath)
-        {
             var maps = new Dictionary<int, object>();
-            using var archive = ZipFile.OpenRead(zipPath);
-
-            for (int i = 1; i <= 5; i++)
+            foreach (var index in album.Sheets.Keys)
             {
                 try
                 {
-                    var entry = archive.GetEntry($"map{i}.bms");
-                    if (entry == null)
-                    {
-                        continue;
-                    }
-
-                    using var stream = entry.Open();
-                    using var ms = stream.CopyToMemory();
-                    maps[i] = LoadBms(ms, $"map{i}.bms");
+                    // a MemoryStream keeps the MD5 computed by the loader independent of the read position
+                    using var stream = album.OpenMemoryStream($"map{index}.bms");
+                    maps[index] = LoadBms(stream, $"map{index}.bms");
                 }
                 catch
                 {
@@ -366,91 +351,24 @@ namespace IronSearch.Loaders
             return maps;
         }
 
-        private static Dictionary<int, object> LoadBmsMapsFromDirectory(string dirPath)
-        {
-            var maps = new Dictionary<int, object>();
-
-            for (int i = 1; i <= 5; i++)
-            {
-                try
-                {
-                    var bmsPath = Path.Combine(dirPath, $"map{i}.bms");
-                    if (!File.Exists(bmsPath))
-                    {
-                        continue;
-                    }
-
-                    using var fs = File.OpenRead(bmsPath);
-                    maps[i] = LoadBms(fs, $"map{i}.bms");
-                }
-                catch
-                {
-                    // silent ignore
-                }
-            }
-
-            return maps;
-        }
-
-        private static Dictionary<int, Dictionary<string, List<DialogEventInfo>>> LoadTalkMaps(string path, bool isPackaged)
-        {
-            return isPackaged
-                ? LoadTalkMapsFromZip(path)
-                : LoadTalkMapsFromDirectory(path);
-        }
-
-        private static Dictionary<int, Dictionary<string, List<DialogEventInfo>>> LoadTalkMapsFromZip(string zipPath)
+        private static Dictionary<int, Dictionary<string, List<DialogEventInfo>>> LoadTalkMaps(Album album, IEnumerable<int> indices)
         {
             var result = new Dictionary<int, Dictionary<string, List<DialogEventInfo>>>();
-            using var archive = ZipFile.OpenRead(zipPath);
-
-            for (int i = 1; i <= 5; i++)
+            foreach (var index in indices)
             {
                 try
                 {
-                    var entry = archive.GetEntry($"map{i}.talk");
-                    if (entry == null)
+                    using var stream = album.OpenNullableStream($"map{index}.talk");
+                    if (stream is null)
                     {
                         continue;
                     }
 
-                    using var stream = entry.Open();
                     using var reader = new StreamReader(stream);
-                    var json = reader.ReadToEnd();
-                    var dialogEvents = ParseTalkJson(json);
+                    var dialogEvents = ParseTalkJson(reader.ReadToEnd());
                     if (dialogEvents.Count > 0)
                     {
-                        result[i] = dialogEvents;
-                    }
-                }
-                catch
-                {
-                    // silent ignore
-                }
-            }
-
-            return result;
-        }
-
-        private static Dictionary<int, Dictionary<string, List<DialogEventInfo>>> LoadTalkMapsFromDirectory(string dirPath)
-        {
-            var result = new Dictionary<int, Dictionary<string, List<DialogEventInfo>>>();
-
-            for (int i = 1; i <= 5; i++)
-            {
-                try
-                {
-                    var talkPath = Path.Combine(dirPath, $"map{i}.talk");
-                    if (!File.Exists(talkPath))
-                    {
-                        continue;
-                    }
-
-                    var json = File.ReadAllText(talkPath);
-                    var dialogEvents = ParseTalkJson(json);
-                    if (dialogEvents.Count > 0)
-                    {
-                        result[i] = dialogEvents;
+                        result[index] = dialogEvents;
                     }
                 }
                 catch
@@ -524,13 +442,13 @@ namespace IronSearch.Loaders
             var album = (Album)ModMain.uidToCustom[uid];
             try
             {
-                var bmsMaps = LoadBmsMaps(album.Path, album.IsPackaged);
+                var bmsMaps = LoadBmsMaps(album);
                 if (bmsMaps.Count == 0)
                 {
                     return null;
                 }
 
-                var talkMaps = LoadTalkMaps(album.Path, album.IsPackaged);
+                var talkMaps = LoadTalkMaps(album, bmsMaps.Keys);
 
                 var maps = new Dictionary<int, MapData>();
                 float maxTime = -1f;

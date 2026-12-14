@@ -5,7 +5,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 [assembly: MelonIncompatibleAssemblies(new string[] { })]
-[assembly: MelonOptionalDependencies(new string[] { "Headquarters", "CustomAlbums", "Playlists" })]
+[assembly: MelonOptionalDependencies(new string[] { "Headquarters", "CustomAlbums", "PopupLib" })]
 [assembly: MelonAdditionalDependencies(new string[] { })]
 //[assembly: MelonAuthorColor()]
 //[assembly: MelonColor()]

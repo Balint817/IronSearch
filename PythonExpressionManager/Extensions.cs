@@ -52,6 +52,45 @@ namespace PythonExpressionManager
                 && (instance.ArgumentName != key)
                 && (instance.BaseDictName != key);
         }
+        /// <summary>
+        /// Picks the candidate that looks most like <paramref name="name"/> (ignoring case), or null if nothing is close.
+        /// </summary>
+        public static string? ClosestMatch(this IEnumerable<string> candidates, string name)
+        {
+            string? best = null;
+            int bestDistance = int.MaxValue;
+            int limit = Math.Max(1, name.Length / 3);
+            foreach (var candidate in candidates)
+            {
+                int distance = EditDistance(candidate, name);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = candidate;
+                }
+            }
+            return bestDistance <= limit ? best : null;
+        }
+        private static int EditDistance(string a, string b)
+        {
+            var previous = new int[b.Length + 1];
+            var current = new int[b.Length + 1];
+            for (int j = 0; j <= b.Length; j++)
+            {
+                previous[j] = j;
+            }
+            for (int i = 1; i <= a.Length; i++)
+            {
+                current[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int cost = char.ToLowerInvariant(a[i - 1]) == char.ToLowerInvariant(b[j - 1]) ? 0 : 1;
+                    current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+                }
+                (previous, current) = (current, previous);
+            }
+            return previous[b.Length];
+        }
         public static bool TryGetNativeTrace(this Exception wrappedEx, [MaybeNullWhen(false)] out string trace)
         {
             trace = null;

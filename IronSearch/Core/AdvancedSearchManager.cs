@@ -94,6 +94,7 @@ namespace IronSearch.Core
             File.WriteAllText(ExampleScriptFilePath, templateString);
 
             ScriptManager = new(ScriptDirectory, new(new ScriptMelonLogger(), ArgumentName, BaseDictName), (int)Priorities.UserScript);
+            ScriptManager.ScriptsChanged += ActiveSearch.ClearCache;
             AutoComplete = new AutoCompleteManager();
 
             MelonLogger.Msg("Loading built-ins...");

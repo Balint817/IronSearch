@@ -19,9 +19,16 @@ namespace IronSearch.Core
         private int _count;
 
         private int _generation;
+        private Exception? _workerError;
 
-        private readonly ManualResetEventSlim _startEvent = new(false);
+        // Workers sleep on this monitor until Execute bumps the generation.
+        private readonly object _wake = new();
         private readonly CountdownEvent _doneEvent;
+
+        /// <summary>
+        /// The first exception that escaped a worker during the last <see cref="Execute"/>, if any.
+        /// </summary>
+        protected Exception? WorkerError => Volatile.Read(ref _workerError);
 
         protected AbstractInteropWorkerManager(int workerCount)
         {
@@ -48,62 +55,83 @@ namespace IronSearch.Core
         protected virtual TState? OnWorkerIteration(TState? state) => state;
         protected virtual void OnWorkerEnd(TState? state) { }
 
+        private void RecordError(Exception ex)
+        {
+            Interlocked.CompareExchange(ref _workerError, ex, null);
+            Volatile.Write(ref _stop, 1);
+        }
+
         private void WorkerLoop(int workerIndex)
         {
             nint threadPtr = 0;
             TState? state = default;
-            int lastSeenGeneration = -1;
+            int lastSeenGeneration = 0;
 
             try
             {
                 threadPtr = IL2CPP.il2cpp_thread_attach(IL2CPP.il2cpp_domain_get());
-                state = OnWorkerStart();
+                try
+                {
+                    state = OnWorkerStart();
+                }
+                catch (Exception ex)
+                {
+                    RecordError(ex);
+                }
 
                 while (true)
                 {
-                    _startEvent.Wait();
+                    T[] data;
+                    int count;
 
-                    if (_disposed)
+                    lock (_wake)
                     {
-                        return;
-                    }
-
-                    int currentGen = Volatile.Read(ref _generation);
-
-                    // 🔥 prevent double execution
-                    if (currentGen == lastSeenGeneration)
-                    {
-                        continue;
-                    }
-
-                    lastSeenGeneration = currentGen;
-
-                    var data = Volatile.Read(ref _data)!;
-                    int count = Volatile.Read(ref _count);
-
-                    while (true)
-                    {
-                        if (Volatile.Read(ref _stop) != 0)
+                        while (_generation == lastSeenGeneration && !_disposed)
                         {
-                            break;
+                            Monitor.Wait(_wake);
                         }
 
-                        int index = Interlocked.Increment(ref _nextIndex) - 1;
-
-                        if (index >= count)
+                        if (_disposed)
                         {
-                            break;
+                            return;
                         }
 
-                        state = ProcessItem(data[index], state);
+                        lastSeenGeneration = _generation;
+                        data = _data!;
+                        count = _count;
                     }
 
-                    state = OnWorkerIteration(state);
-
-                    if (_doneEvent.Signal())
+                    // An exception must never skip the Signal below, or Execute would wait forever.
+                    try
                     {
-                        _startEvent.Reset();
+                        while (Volatile.Read(ref _stop) == 0)
+                        {
+                            int index = Interlocked.Increment(ref _nextIndex) - 1;
+
+                            if (index >= count)
+                            {
+                                break;
+                            }
+
+                            state = ProcessItem(data[index], state);
+                        }
                     }
+                    catch (Exception ex)
+                    {
+                        RecordError(ex);
+                    }
+
+                    try
+                    {
+                        // still runs after a failure, so that per-run state is handed over and reset
+                        state = OnWorkerIteration(state);
+                    }
+                    catch (Exception ex)
+                    {
+                        RecordError(ex);
+                    }
+
+                    _doneEvent.Signal();
                 }
             }
             finally
@@ -124,18 +152,20 @@ namespace IronSearch.Core
                 throw new ObjectDisposedException(nameof(AbstractInteropWorkerManager<T, TState>));
             }
 
-            _data = data;
-            _count = count;
-
-            _stop = 0;
-            _nextIndex = 0;
-
+            _workerError = null;
             _doneEvent.Reset(_workerCount);
 
-            // 🔥 advance generation
-            Interlocked.Increment(ref _generation);
+            lock (_wake)
+            {
+                _data = data;
+                _count = count;
 
-            _startEvent.Set();
+                _stop = 0;
+                _nextIndex = 0;
+
+                _generation++;
+                Monitor.PulseAll(_wake);
+            }
 
             _doneEvent.Wait();
         }
@@ -152,9 +182,11 @@ namespace IronSearch.Core
                 return;
             }
 
-            _disposed = true;
-
-            _startEvent.Set();
+            lock (_wake)
+            {
+                _disposed = true;
+                Monitor.PulseAll(_wake);
+            }
 
             foreach (var t in _threads)
             {
@@ -164,7 +196,6 @@ namespace IronSearch.Core
                 }
             }
 
-            _startEvent.Dispose();
             _doneEvent.Dispose();
         }
     }

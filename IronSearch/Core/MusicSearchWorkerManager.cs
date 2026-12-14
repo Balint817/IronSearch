@@ -34,6 +34,12 @@ namespace IronSearch.Infrastructure
 
             Execute(allMusic.ToArray(), allMusic.Count);
 
+            if (WorkerError is { } workerError && !_failed)
+            {
+                _failed = true;
+                new SearchResponse("A search worker crashed unexpectedly.", workerError, SearchResponse.Type.RuntimeError).PrintSearchError();
+            }
+
             if (_failed)
             {
                 results = null;

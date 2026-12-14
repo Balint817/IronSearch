@@ -150,10 +150,8 @@ namespace IronSearch
 
         internal void HandleReload()
         {
-            if (EnablePersistentSearchCaching is false)
-            {
-                ActiveSearch.searchCache.Clear();
-            }
+            // expressions and aliases may have changed, so nothing cached can be trusted
+            ActiveSearch.ClearCache();
         }
 
         internal void SavePreferences()

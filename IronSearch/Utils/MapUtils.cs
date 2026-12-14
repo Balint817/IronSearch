@@ -1,4 +1,5 @@
-﻿using CustomAlbums.Data;
+﻿using CustomAlbums.Albums;
+using CustomAlbums.Data;
 using HarmonyLib;
 using Il2CppAssets.Scripts.Database;
 using IronSearch.Core;
@@ -6,7 +7,6 @@ using IronSearch.Records;
 using IronSearch.Tags;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using System.IO.Compression;
 
 namespace IronSearch.Utils
 {
@@ -130,50 +130,25 @@ namespace IronSearch.Utils
         internal static bool TryParseCinemaJson(object albumBoxed, bool skipUnpackaged = true)
         {
             var album = (Album)albumBoxed;
-            string path = album.Path;
-            JObject items;
+            if (skipUnpackaged && album is FolderAlbum)
+            {
+                return false;
+            }
 
             try
             {
-                if (album.IsPackaged)
+                using var stream = album.OpenNullableStream("cinema.json");
+                if (stream is null)
                 {
-                    using var fs = File.OpenRead(path);
-                    using var archive = new ZipArchive(fs, ZipArchiveMode.Read);
-                    var entry = archive.GetEntry("cinema.json");
-                    if (entry == null)
-                    {
-                        return false;
-                    }
-
-                    using (var reader = new StreamReader(entry.Open()))
-                    using (var jsonReader = new JsonTextReader(reader))
-                    {
-                        items = JObject.Load(jsonReader);
-                    }
-
-                    string fileName = (string)items["file_name"]!;
-                    if (archive.GetEntry(fileName) == null)
-                    {
-                        return false;
-                    }
-                }
-                else
-                {
-                    if (skipUnpackaged)
-                    {
-                        return false;
-                    }
-                    items = JsonConvert.DeserializeObject<JObject>(
-                        File.ReadAllText(Path.Combine(path, "cinema.json"))
-                    )!;
-
-                    if (!File.Exists(Path.Combine(path, (string)items["file_name"]!)))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
 
-                return true;
+                using var reader = new StreamReader(stream);
+                using var jsonReader = new JsonTextReader(reader);
+                var items = JObject.Load(jsonReader);
+
+                var fileName = (string?)items["file_name"];
+                return fileName is not null && album.HasFile(fileName);
             }
             catch (Exception)
             {
