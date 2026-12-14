@@ -8,7 +8,7 @@
 
         public const string Author = "PBalint817";
 
-        public const string Version = "0.7.4";
+        public const string Version = "1.0.0";
 
         public const string DownloadLink = "";
 
